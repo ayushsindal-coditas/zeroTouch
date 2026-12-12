@@ -1,0 +1,39 @@
+{
+  "name": "ai-software-factory",
+  "version": "0.1.0",
+  "description": "Autonomous AI Software Factory MVP — drives opencode CLI against an isolated git worktree",
+  "type": "module",
+  "private": true,
+  "engines": {
+    "node": ">=20.12"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "start": "node dist/src/index.js",
+    "dev": "tsx src/index.ts",
+    "run:cli": "tsx src/cli.ts",
+    "demo": "tsx scripts/demo.ts",
+    "test": "node --import tsx --test \"test/**/*.test.ts\"",
+    "web:dev": "vite web",
+    "web:build": "vite build web",
+    "web:typecheck": "tsc -p web/tsconfig.json"
+  },
+  "dependencies": {
+    "@coditas-ai/sunset-ui": "^0.18.0",
+    "express": "^4.21.2",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "recharts": "^3.11.3"
+  },
+  "devDependencies": {
+    "@types/express": "^4.17.21",
+    "@types/node": "^22.10.0",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.2",
+    "vite": "^8.4.2"
+  }
+}

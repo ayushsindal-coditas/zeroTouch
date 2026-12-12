@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AI Software Factory</title>
+<style>
+  :root { --bg:#f6f7f9; --card:#fff; --ink:#1b1f27; --mute:#6b7280; --line:#e3e6eb; --accent:#6d28d9; --ok:#15803d; --bad:#b91c1c; --warn:#b45309; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#0f1115; --card:#181b22; --ink:#e7e9ee; --mute:#8b93a1; --line:#2a2f3a; --accent:#a78bfa; --ok:#4ade80; --bad:#f87171; --warn:#fbbf24; } }
+  * { box-sizing:border-box; }
+  body { margin:0; font:14px/1.5 system-ui,Segoe UI,sans-serif; background:var(--bg); color:var(--ink); }
+  header { display:flex; align-items:center; gap:12px; padding:14px 24px; border-bottom:1px solid var(--line); background:var(--card); }
+  header h1 { font-size:16px; margin:0; flex:1; }
+  .pill { padding:2px 10px; border-radius:99px; font-size:12px; border:1px solid var(--line); color:var(--mute); }
+  .pill.ok { color:var(--ok); border-color:var(--ok); } .pill.bad { color:var(--bad); border-color:var(--bad); }
+  main { display:grid; grid-template-columns:340px 1fr; gap:20px; padding:20px 24px; max-width:1300px; margin:0 auto; }
+  @media (max-width:900px) { main { grid-template-columns:1fr; } }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:16px; margin-bottom:16px; }
+  h2 { font-size:13px; text-transform:uppercase; letter-spacing:.05em; color:var(--mute); margin:0 0 10px; }
+  label { display:block; font-weight:600; margin:10px 0 4px; }
+  input, textarea { width:100%; padding:8px 10px; border:1px solid var(--line); border-radius:6px; background:var(--bg); color:var(--ink); font:inherit; }
+  textarea { min-height:110px; resize:vertical; }
+  button { margin-top:12px; padding:8px 16px; border:0; border-radius:6px; background:var(--accent); color:#fff; font-weight:600; cursor:pointer; }
+  button:disabled { opacity:.5; cursor:default; }
+  .run { padding:8px 10px; border:1px solid var(--line); border-radius:8px; margin-bottom:8px; cursor:pointer; }
+  .run:hover, .run.sel { border-color:var(--accent); }
+  .run .t { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .run .m { color:var(--mute); font-size:12px; display:flex; justify-content:space-between; }
+  .steps { display:flex; flex-wrap:wrap; gap:6px; margin:8px 0; }
+  .step { padding:3px 10px; border-radius:6px; font-size:12px; background:var(--bg); border:1px solid var(--line); color:var(--mute); }
+  .step.done { color:var(--ok); border-color:var(--ok); } .step.cur { background:var(--accent); color:#fff; border-color:var(--accent); }
+  .step.COMPLETED.done { background:var(--ok); color:#fff; } .step.FAILED.done { background:var(--bad); color:#fff; border-color:var(--bad); }
+  pre { margin:0; padding:10px; background:var(--bg); border:1px solid var(--line); border-radius:6px; overflow:auto; max-height:360px; font:12px/1.45 ui-monospace,Consolas,monospace; white-space:pre-wrap; word-break:break-word; }
+  .diff .add { color:var(--ok); } .diff .del { color:var(--bad); } .diff .hunk { color:var(--accent); }
+  table { width:100%; border-collapse:collapse; } td,th { text-align:left; padding:5px 8px; border-bottom:1px solid var(--line); font-size:13px; }
+  .pass { color:var(--ok); font-weight:600; } .fail { color:var(--bad); font-weight:600; }
+  .banner { padding:10px 12px; border-radius:8px; margin-bottom:12px; font-weight:600; }
+  .banner.ok { background:color-mix(in srgb,var(--ok) 15%,transparent); color:var(--ok); }
+  .banner.bad { background:color-mix(in srgb,var(--bad) 15%,transparent); color:var(--bad); }
+  .muted { color:var(--mute); } .err { color:var(--bad); margin-top:8px; }
+</style>
+</head>
+<body>
+<header><h1>AI Software Factory</h1><span id="health" class="pill">checking opencode…</span></header>
+<main>
+  <aside>
+    <form class="card" id="form">
+      <h2>New run</h2>
+      <label for="repo">Local git repository path</label>
+      <input id="repo" placeholder="C:\path\to\repo" required>
+      <label for="feat">Feature request</label>
+      <textarea id="feat" placeholder="Describe the feature in plain English…" required></textarea>
+      <button id="go">Start run</button>
+      <div id="formerr" class="err"></div>
+    </form>
+    <div class="card"><h2>Runs (this server session)</h2><div id="runs" class="muted">No runs yet.</div></div>
+  </aside>
+  <section id="detail"><div class="card muted">Start a run or select one to see live progress.</div></section>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+const STATES = ['ANALYZING','PLANNING','IMPLEMENTING','TESTING','FIXING','COMPLETED','FAILED'];
+let selected = null;
+const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); kids.flat().forEach(k => e.append(k)); return e; };
+const api = async (p, o) => { const r = await fetch(p, o);
+  if (r.status === 405 || r.status === 501) throw new Error('This page is not being served by the factory server (e.g. VS Code Live Server). Open http://127.0.0.1:3000 instead.'); const j = r.headers.get('content-type')?.includes('json') ? await r.json() : await r.text(); if (!r.ok) throw new Error(j.error || r.statusText); return j; };
+
+async function health() {
+  const h = $('health');
+  try { const j = await api('/health'); h.textContent = 'opencode: ' + j.detail; h.className = 'pill ok'; }
+  catch (e) { h.textContent = 'opencode not ready: ' + e.message; h.className = 'pill bad'; }
+}
+
+$('form').onsubmit = async (e) => {
+  e.preventDefault(); $('formerr').textContent = ''; $('go').disabled = true;
+  try {
+    const j = await api('/runs', { method:'POST', headers:{'content-type':'application/json'}, body: JSON.stringify({ repoPath: $('repo').value.trim(), featureRequest: $('feat').value.trim() }) });
+    selected = j.runId; await refresh();
+  } catch (err) { $('formerr').textContent = err.message; }
+  $('go').disabled = false;
+};
+
+async function refresh() {
+  const list = await api('/runs').catch(() => []);
+  const box = $('runs'); box.replaceChildren();
+  if (!list.length) box.textContent = 'No runs yet.';
+  for (const r of list) {
+    const d = el('div', { className: 'run' + (r.runId === selected ? ' sel' : ''), onclick: () => { selected = r.runId; refresh(); } },
+      el('div', { className:'t', textContent: r.featureRequest }),
+      el('div', { className:'m' }, el('span', { textContent: r.runId.slice(8, 14) + ' · ' + r.repoPath.split(/[\\/]/).pop() }), el('b', { textContent: r.state, className: r.state === 'COMPLETED' ? 'pass' : r.state === 'FAILED' ? 'fail' : '' })));
+    box.append(d);
+  }
+  if (selected) await renderDetail(selected);
+}
+
+async function renderDetail(id) {
+  const [run, log] = await Promise.all([api('/runs/' + id), api('/runs/' + id + '/log')]);
+  const rep = run.finished ? await api('/runs/' + id + '/report') : null;
+  const seen = new Set(run.history.map(h => h.state));
+  const root = el('div');
+  const head = el('div', { className:'card' }, el('h2', { textContent:'Run ' + id }), el('div', { textContent: run.featureRequest }), el('div', { className:'muted', textContent: run.repoPath }));
+  head.append(el('div', { className:'steps' }, STATES.filter(s => !(s === 'FIXING' && !seen.has(s)) && !(s === 'FAILED' && run.state !== 'FAILED') && !(s === 'COMPLETED' && run.state === 'FAILED')).map(s =>
+    el('span', { className: 'step ' + s + (run.state === s && !run.finished ? ' cur' : seen.has(s) ? ' done' : ''), textContent: s }))));
+  root.append(head);
+
+  if (rep) {
+    root.append(el('div', { className: 'banner ' + (rep.status === 'COMPLETED' ? 'ok' : 'bad'), textContent: (rep.status === 'COMPLETED' ? '✅ COMPLETED' : '❌ FAILED') + (rep.failureReason ? ' — ' + rep.failureReason : '') + ` · ${(rep.durationMs/1000).toFixed(1)}s · ${rep.repairCycles} repair cycle(s)` }));
+    if (rep.branch) root.append(el('div', { className:'card' }, el('h2', { textContent:'Result' }),
+      el('div', {}, 'Branch ', el('code', { textContent: rep.branch }), ' in ', el('code', { textContent: rep.repoPath })),
+      el('div', { className:'muted', textContent: 'Review: git diff ' + rep.baseCommit.slice(0,8) + ' ' + rep.branch })));
+    if (rep.warnings?.length) root.append(el('div', { className:'card' }, el('h2', { textContent:'Warnings' }), rep.warnings.map(w => el('div', { textContent:'⚠️ ' + w }))));
+    if (rep.guardViolations?.length) root.append(el('div', { className:'card' }, el('h2', { textContent:'Test-integrity guard' }), rep.guardViolations.map(w => el('div', { textContent: w }))));
+    const rows = (rs) => rs.map(r => el('tr', {}, el('td', { textContent: r.spec.kind }), el('td', {}, el('code', { textContent: r.spec.command })), el('td', { className: r.passed ? 'pass' : 'fail', textContent: r.passed ? 'pass' : r.timedOut ? 'timeout' : 'exit ' + r.exitCode })));
+    const last = rep.rounds[rep.rounds.length - 1];
+    const tbl = (title, rs) => el('div', { className:'card' }, el('h2', { textContent: title }), rs.length ? el('table', {}, rows(rs)) : el('span', { className:'muted', textContent:'none' }));
+    root.append(tbl('Baseline (before changes)', rep.baseline), tbl('Final verification', last ? last.results : []));
+    root.append(el('div', { className:'card' }, el('h2', { textContent:'Modified files' }), rep.modifiedFiles.length ? rep.modifiedFiles.map(f => el('div', {}, el('code', { textContent: f.status + ' ' + f.file }))) : el('span', { className:'muted', textContent:'none' })));
+    if (rep.plan) root.append(el('div', { className:'card' }, el('h2', { textContent:'Implementation plan' }), el('pre', { textContent: rep.plan })));
+    const diff = el('pre', { className:'diff' });
+    for (const l of (rep.diff || '(no changes)').split('\n')) diff.append(el('div', { className: l.startsWith('+') && !l.startsWith('+++') ? 'add' : l.startsWith('-') && !l.startsWith('---') ? 'del' : l.startsWith('@@') ? 'hunk' : '', textContent: l || ' ' }));
+    root.append(el('div', { className:'card' }, el('h2', { textContent:'Git diff' }), diff));
+  }
+  const logEl = el('pre', { textContent: log || '(no log yet)' });
+  root.append(el('div', { className:'card' }, el('h2', { textContent:'Live log' }), logEl));
+
+  const detail = $('detail'), scroll = window.scrollY;
+  detail.replaceChildren(root); window.scrollTo(0, scroll);
+  logEl.scrollTop = logEl.scrollHeight;
+}
+
+health(); refresh();
+setInterval(() => { refresh().catch(() => {}); }, 2500);
+</script>
+</body>
+</html>

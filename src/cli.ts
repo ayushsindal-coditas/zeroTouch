@@ -1,0 +1,20 @@
+import { resolve, join } from 'node:path';
+import { loadConfig, loadEnvFileIfPresent } from './core/config.js';
+import { newRunId } from './core/orchestrator.js';
+import { Factory } from './factory/lead.js';
+import { opencodeAgents } from './index.js';
+
+// Usage: npm run run:cli -- <repoPath> "<feature request>"   (autonomous: no human gates)
+const [repo, ...rest] = process.argv.slice(2);
+const feature = rest.join(' ');
+if (!repo || !feature) {
+  console.error('Usage: npm run run:cli -- <repoPath> "<feature request>"');
+  process.exit(2);
+}
+loadEnvFileIfPresent();
+const cfg = loadConfig();
+const report = await new Factory(cfg, opencodeAgents(cfg), { repoPath: resolve(repo), featureRequest: feature, requireApproval: false }, newRunId(), { echo: true }).run();
+console.log(`\n${report.lastStatus}\n\n${report.status}${report.failureReason ? `: ${report.failureReason}` : ''}`);
+console.log(`Delivery: ${report.delivery ? `${report.delivery.mode} — ${report.delivery.detail}` : '-'}`);
+console.log(`Board: ${report.boardDir}\nReport: ${join(report.runDir, 'report.md')}`);
+process.exit(report.status === 'COMPLETED' ? 0 : 1);
