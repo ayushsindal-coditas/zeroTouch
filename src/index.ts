@@ -7,6 +7,7 @@ import { newRunId } from './core/orchestrator.js';
 import { OpenCodeProvider } from './ai/opencode.js';
 import { Factory, type ProviderFor } from './factory/lead.js';
 import { Board, splitBody } from './factory/board.js';
+import { cloneDirFor, cloneOrUpdate, looksLikeUrl, parseGithubUrl } from './tools/clone.js';
 import type { AgentRole, AIProvider, FactoryPhase, FactoryReport, IssueDetail } from './types/index.js';
 
 interface RunRecord {
@@ -16,6 +17,12 @@ interface RunRecord {
   featureRequest: string;
   requireApproval: boolean;
   startedAt: string;
+  /** GitHub URL the repo was cloned from, when the run was started with one. */
+  repoUrl?: string;
+  /** Set while the repo is being cloned (before the factory starts). */
+  preparing?: string;
+  /** Why the run failed before the factory started (e.g. the clone failed). */
+  error?: string;
   factory?: Factory; // live runs
   report?: FactoryReport; // finished runs
 }
@@ -78,35 +85,57 @@ export function createApp(cfg: FactoryConfig, agents: ProviderFor | AIProvider) 
   });
 
   app.post('/runs', (req, res) => {
-    const { repoPath, featureRequest, requireApproval } = req.body ?? {};
-    if (typeof repoPath !== 'string' || typeof featureRequest !== 'string' || !featureRequest.trim()) {
-      res.status(400).json({ error: 'Body must be { repoPath: string, featureRequest: string, requireApproval?: boolean }' });
+    const { featureRequest, requireApproval } = req.body ?? {};
+    let { repoPath, repoUrl } = req.body ?? {};
+    if (typeof repoPath === 'string' && !repoUrl && looksLikeUrl(repoPath)) { repoUrl = repoPath; repoPath = undefined; }
+    if ((typeof repoPath !== 'string' && typeof repoUrl !== 'string') || typeof featureRequest !== 'string' || !featureRequest.trim()) {
+      res.status(400).json({ error: 'Body must be { repoPath: string | repoUrl: string, featureRequest: string, requireApproval?: boolean }' });
       return;
     }
-    const abs = resolve(repoPath);
-    if (cfg.allowedRepoRoots.length && !cfg.allowedRepoRoots.some((r) => abs === r || abs.startsWith(r + sep))) {
-      res.status(403).json({ error: 'repoPath is outside ALLOWED_REPO_ROOTS' });
-      return;
+    let abs: string;
+    let ref: ReturnType<typeof parseGithubUrl> = null;
+    if (typeof repoUrl === 'string') {
+      ref = parseGithubUrl(repoUrl);
+      if (!ref) { res.status(400).json({ error: 'Only https://github.com/<owner>/<repo> URLs can be cloned' }); return; }
+      abs = cloneDirFor(cfg.reposDir, ref);
+    } else {
+      abs = resolve(repoPath as string);
+      if (cfg.allowedRepoRoots.length && !cfg.allowedRepoRoots.some((r) => abs === r || abs.startsWith(r + sep))) {
+        res.status(403).json({ error: 'repoPath is outside ALLOWED_REPO_ROOTS' });
+        return;
+      }
     }
-    const busy = [...runs.values()].find((r) => r.factory && r.repoPath === abs);
+    const busy = [...runs.values()].find((r) => (r.factory || r.preparing) && r.repoPath === abs);
     if (busy) { res.status(409).json({ error: `run ${busy.runId} is still working on this repository` }); return; }
     const runId = newRunId();
     const approval = typeof requireApproval === 'boolean' ? requireApproval : cfg.requireApproval;
     const rec: RunRecord = { runId, phase: 'ANALYZING', repoPath: abs, featureRequest, requireApproval: approval, startedAt: new Date().toISOString() };
-    const factory = new Factory(cfg, providerFor, { repoPath: abs, featureRequest, requireApproval: approval }, runId, { onPhase: (p) => { rec.phase = p; } });
-    rec.factory = factory;
     runs.set(runId, rec);
-    factory.run()
-      .then((r) => { rec.report = r; rec.phase = r.status; })
-      .catch((e) => { rec.phase = 'FAILED'; console.error('run crashed', e); })
-      .finally(() => { rec.factory = undefined; });
-    res.status(202).json({ runId, status: `/runs/${runId}` });
+    const start = () => {
+      const factory = new Factory(cfg, providerFor, { repoPath: abs, featureRequest, requireApproval: approval }, runId, { onPhase: (p) => { rec.phase = p; } });
+      rec.factory = factory;
+      return factory.run()
+        .then((r) => { rec.report = r; rec.phase = r.status; })
+        .catch((e) => { rec.phase = 'FAILED'; console.error('run crashed', e); })
+        .finally(() => { rec.factory = undefined; });
+    };
+    if (ref) {
+      const r = ref;
+      rec.repoUrl = `https://github.com/${r.owner}/${r.repo}`;
+      rec.preparing = `Cloning ${rec.repoUrl}…`;
+      cloneOrUpdate(r, abs, { token: cfg.githubToken, log: (m) => { rec.preparing = m; console.log(`[${runId}] ${m}`); } })
+        .then((c) => { console.log(`[${runId}] ${rec.repoUrl}: ${c.action} at ${c.path}`); rec.preparing = undefined; return start(); })
+        .catch((e) => { rec.preparing = undefined; rec.phase = 'FAILED'; rec.error = (e as Error).message; console.error(`[${runId}] clone failed`, e); });
+    } else {
+      void start();
+    }
+    res.status(202).json({ runId, status: `/runs/${runId}`, repoPath: abs });
   });
 
   app.get('/runs', (_req, res) => {
     const list = [...runs.values()].map((r) => ({
-      runId: r.runId, phase: r.phase, repoPath: r.repoPath, featureRequest: r.featureRequest, requireApproval: r.requireApproval,
-      startedAt: r.startedAt, finished: !!r.report, failureReason: r.report?.failureReason,
+      runId: r.runId, phase: r.phase, repoPath: r.repoPath, repoUrl: r.repoUrl, featureRequest: r.featureRequest, requireApproval: r.requireApproval,
+      startedAt: r.startedAt, finished: !!r.report || !!r.error, failureReason: r.report?.failureReason ?? r.error,
     }));
     res.json(list.sort((a, b) => b.startedAt.localeCompare(a.startedAt)));
   });
@@ -116,9 +145,9 @@ export function createApp(cfg: FactoryConfig, agents: ProviderFor | AIProvider) 
     if (!rec) return;
     const live = rec.factory?.report ?? rec.report;
     res.json({
-      runId: rec.runId, phase: rec.phase, repoPath: rec.repoPath, featureRequest: rec.featureRequest, requireApproval: rec.requireApproval,
-      startedAt: rec.startedAt, finished: !!rec.report, failureReason: rec.report?.failureReason,
-      status: rec.factory?.statusText() ?? rec.report?.lastStatus ?? '',
+      runId: rec.runId, phase: rec.phase, repoPath: rec.repoPath, repoUrl: rec.repoUrl, featureRequest: rec.featureRequest, requireApproval: rec.requireApproval,
+      startedAt: rec.startedAt, finished: !!rec.report || !!rec.error, failureReason: rec.report?.failureReason ?? rec.error,
+      status: rec.factory?.statusText() ?? rec.report?.lastStatus ?? rec.preparing ?? rec.error ?? '',
       totals: live?.totals, openQuestions: live?.openQuestions ?? [], risks: live?.risks ?? [], warnings: live?.warnings ?? [],
       integrationBranch: live?.integrationBranch, baseBranch: live?.baseBranch, delivery: live?.delivery,
     });
@@ -178,7 +207,7 @@ export function createApp(cfg: FactoryConfig, agents: ProviderFor | AIProvider) 
   const control = (fn: (f: Factory, req: express.Request) => boolean, what: string) => (req: express.Request, res: express.Response) => {
     const rec = get(String(req.params.id), res);
     if (!rec) return;
-    if (!rec.factory) { res.status(409).json({ error: 'run is finished' }); return; }
+    if (!rec.factory) { res.status(409).json({ error: rec.preparing ? 'run is still cloning its repository' : 'run is finished' }); return; }
     if (!fn(rec.factory, req)) { res.status(409).json({ error: `cannot ${what} right now` }); return; }
     res.json({ ok: true });
   };

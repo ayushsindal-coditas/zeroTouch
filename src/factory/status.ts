@@ -73,6 +73,8 @@ export interface StatusSnapshot {
   tests: TestCounts | null;
   commits: number;
   costUsd: number;
+  /** Real cost plus an estimate at paid rates for calls that reported none (free models). */
+  estCostUsd?: number;
   tokens: { input: number; output: number };
   stuckOn: string[];
 }
@@ -81,7 +83,8 @@ export function renderStatus(s: StatusSnapshot): string {
   const hh = String(s.at.getHours()).padStart(2, '0');
   const mm = String(s.at.getMinutes()).padStart(2, '0');
   const tok = s.tokens.input + s.tokens.output;
-  const cost = `$${s.costUsd.toFixed(2)} so far${tok ? ` (${fmtTokens(s.tokens.input)} in / ${fmtTokens(s.tokens.output)} out tokens)` : ''}`;
+  const money = !s.costUsd && s.estCostUsd ? `~$${s.estCostUsd.toFixed(2)} est. at paid rates (free models)` : `$${s.costUsd.toFixed(2)}`;
+  const cost = `${money} so far${tok ? ` (${fmtTokens(s.tokens.input)} in / ${fmtTokens(s.tokens.output)} out tokens)` : ''}`;
   return [
     `# status · team ${s.team} · ${hh}:${mm}`,
     `task: ${s.taskTotal ? `${Math.min(s.taskIndex, s.taskTotal)} of ${s.taskTotal}` : '0 of 0'} · ${s.taskTitle || '—'}`,

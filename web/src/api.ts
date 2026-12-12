@@ -6,6 +6,8 @@ export interface RunSummary {
   runId: string;
   phase: FactoryPhase;
   repoPath: string;
+  /** GitHub URL the repo was cloned from, when the run was started with one. */
+  repoUrl?: string;
   featureRequest: string;
   requireApproval: boolean;
   startedAt: string;

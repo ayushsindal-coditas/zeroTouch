@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createSampleRepo } from '../scripts/sampleRepo.js';
 import type { AIProvider, AIRequest, AIResult } from '../src/types/index.js';
-import type { FactoryConfig } from '../src/core/config.js';
+import { loadPrices, type FactoryConfig } from '../src/core/config.js';
 
 export function tmp(prefix = 'factory-test-'): string {
   return mkdtempSync(join(tmpdir(), prefix));
@@ -17,9 +17,10 @@ export function sampleRepo(): string {
 
 export function testConfig(): FactoryConfig {
   return {
-    port: 0, homeDir: tmp('factory-home-'), workspacesDir: tmp('factory-ws-'), opencodeBin: 'opencode', aiTimeoutMs: 60_000, commandTimeoutMs: 60_000,
+    port: 0, homeDir: tmp('factory-home-'), workspacesDir: tmp('factory-ws-'), reposDir: tmp('factory-repos-'), opencodeBin: 'opencode', aiTimeoutMs: 60_000, commandTimeoutMs: 60_000,
     maxRepairCycles: 3, keepWorkspace: false, allowedRepoRoots: [],
     roleModels: {}, parallel: 2, statusIntervalMs: 60_000, team: 'test', requireApproval: false, deliver: 'merge', boardPrefix: 'PF',
+    prices: loadPrices({}),
   };
 }
 

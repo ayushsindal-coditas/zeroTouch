@@ -21,6 +21,7 @@ ${r.failureReason ? `> **Failure:** ${r.failureReason}\n` : ''}
 | AI calls | ${t.aiCalls} |
 | Tokens | ${t.tokensIn} in / ${t.tokensOut} out |
 | Cost | $${t.costUsd.toFixed(4)} |
+| Estimated cost (paid rates for free models) | ~$${(t.estCostUsd ?? 0).toFixed(4)} |
 | Commits | ${t.commits} |
 | Duration | ${(r.durationMs / 1000).toFixed(0)}s |
 | Board | \`${r.boardDir ?? '-'}\` |
@@ -47,7 +48,7 @@ ${table(r.finalChecks)}
 ## AI calls
 | Label | Role | Issue | Time | Tokens | Cost | Error |
 |---|---|---|---|---|---|---|
-${r.aiCalls.map((c) => `| ${c.label} | ${c.role} | ${c.issue ?? '-'} | ${(c.durationMs / 1000).toFixed(0)}s | ${c.tokens ? `${c.tokens.input}/${c.tokens.output}` : '-'} | ${c.costUsd ? `$${c.costUsd.toFixed(4)}` : '-'} | ${c.isError ? 'yes' : ''} |`).join('\n')}
+${r.aiCalls.map((c) => `| ${c.label} | ${c.role} | ${c.issue ?? '-'} | ${(c.durationMs / 1000).toFixed(0)}s | ${c.tokens ? `${c.tokens.input}/${c.tokens.output}` : '-'} | ${c.costUsd ? `$${c.costUsd.toFixed(4)}` : c.estCostUsd ? `~$${c.estCostUsd.toFixed(4)}` : '-'} | ${c.isError ? 'yes' : ''} |`).join('\n')}
 
 ## Modified files
 ${r.modifiedFiles.map((f) => `- \`${f.status}\` ${f.file}`).join('\n') || '_none_'}

@@ -85,9 +85,13 @@ test('factory: single issue, autonomous — tester → builder → reviewer → 
   assert.match(issue.body, /Discarded non-test edits: src\/sneaky\.js/);
   // trail: status report + totals
   const status = read(join(r.runDir, 'status.md'));
-  assert.match(status, /^# status · team test · \d\d:\d\d\ntask: 1 of 1 · Add divide\(a, b\)\nstation: done\ntests: 5 of 5 passing\ncommits: 3 so far\ncost: \$0\.00 so far \(400 in \/ 40 out tokens\)\nstuck on: nothing\n$/);
+  assert.match(status, /^# status · team test · \d\d:\d\d\ntask: 1 of 1 · Add divide\(a, b\)\nstation: done\ntests: 5 of 5 passing\ncommits: 3 so far\ncost: ~\$0\.00 est\. at paid rates \(free models\) so far \(400 in \/ 40 out tokens\)\nstuck on: nothing\n$/);
   assert.equal(r.totals.aiCalls, 4);
   assert.equal(r.totals.tokensIn, 400);
+  // scripted agents report tokens but no cost, like free models: real cost stays 0, the estimate uses the default $3/$15 rates
+  assert.equal(r.totals.costUsd, 0);
+  assert.ok(Math.abs(r.totals.estCostUsd - (400 * 3 + 40 * 15) / 1e6) < 1e-12, String(r.totals.estCostUsd));
+  assert.ok(r.aiCalls.every((c) => (c.estCostUsd ?? 0) > 0 && !c.costUsd));
   for (const file of ['report.md', 'report.json', 'run.log', 'status.log', 'plan.json', 'ai-PF-1-review-1.json']) assert.ok(existsSync(join(r.runDir, file)), file);
   assert.ok(!existsSync(join(cfg.workspacesDir, 'run1', 'PF-1')), 'worktree cleaned');
 });

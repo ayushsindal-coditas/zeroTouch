@@ -28,8 +28,10 @@ import { discoverCommands } from '../testing/discovery.js';
 import * as G from '../tools/git.js';
 import { Board, splitBody, TERMINAL, type Issue } from './board.js';
 import * as P from './prompts.js';
+import { estimateCostUsd } from './pricing.js';
 import { countTests, renderStatus, type TestCounts } from './status.js';
 import { renderFactoryMarkdown } from '../reporting/factoryReport.js';
+import { FLOOR_STAGES, FloorReporter, floorEvent, type FloorEventType, type FloorReporterOptions, type FloorState } from './floor.js';
 
 export type ProviderFor = (role: AgentRole) => AIProvider;
 
@@ -79,8 +81,11 @@ export class Factory {
   private statusTimer?: NodeJS.Timeout;
   private requireApproval: boolean;
   private workArea = '';
+  private floor?: FloorReporter;
+  private humanInterventions = 0;
+  private floorStage: string = FLOOR_STAGES[0]!;
 
-  constructor(private cfg: FactoryConfig, ai: AIProvider | ProviderFor, private input: FactoryInput, runId: string, private opts: { echo?: boolean; onPhase?: (p: FactoryPhase) => void } = {}) {
+  constructor(private cfg: FactoryConfig, ai: AIProvider | ProviderFor, private input: FactoryInput, runId: string, private opts: { echo?: boolean; onPhase?: (p: FactoryPhase) => void; floor?: FloorReporterOptions } = {}) {
     this.runId = runId;
     this.providerFor = typeof ai === 'function' ? ai : () => ai;
     this.requireApproval = input.requireApproval ?? cfg.requireApproval;
@@ -89,11 +94,12 @@ export class Factory {
     mkdirSync(this.runDir, { recursive: true });
     mkdirSync(join(this.workspaces, runId), { recursive: true });
     this.logger = new RunLogger(join(this.runDir, 'run.log'), opts.echo);
+    if (cfg.floorUrl) this.floor = new FloorReporter(cfg.floorUrl, cfg.floorToken, (m) => this.log(m), opts.floor);
     this.report = {
       kind: 'factory', runId, status: 'FAILED', featureRequest: input.featureRequest, requireApproval: this.requireApproval,
       repoPath: input.repoPath, provider: this.providerFor('builder').name, issueIds: [], issues: [], openQuestions: [], risks: [],
       baseline: [], finalChecks: [], phaseHistory: [{ phase: 'ANALYZING', at: new Date().toISOString() }], aiCalls: [],
-      totals: { costUsd: 0, tokensIn: 0, tokensOut: 0, commits: 0, aiCalls: 0 }, warnings: [], modifiedFiles: [], diff: '',
+      totals: { costUsd: 0, estCostUsd: 0, tokensIn: 0, tokensOut: 0, commits: 0, aiCalls: 0 }, warnings: [], modifiedFiles: [], diff: '',
       lastStatus: '', startedAt: new Date().toISOString(), finishedAt: '', durationMs: 0, runDir: this.runDir,
     };
   }
@@ -103,6 +109,7 @@ export class Factory {
   approvePlan(): boolean {
     if (this.phase !== 'AWAITING_APPROVAL') return false;
     this.planApproved = true;
+    this.human('Plan approved by a human');
     this.wake();
     return true;
   }
@@ -115,6 +122,7 @@ export class Factory {
     const parentReady = issue && id === this.parentId && issue.status === 'in_review';
     if (!st?.awaitingShip && !parentReady) return false;
     this.shipQueue.add(id);
+    this.human(`Human approved shipping ${id}`);
     this.wake();
     return true;
   }
@@ -129,6 +137,7 @@ export class Factory {
     this.humanNotes.set(id, text);
     if (issue.review_rounds >= 3) this.board.set(id, { review_rounds: 2 }, 'lead');
     this.board.setStatus(id, 'todo', { author: 'lead', note: 'Human answered; back in the queue.' });
+    this.human(`Human answered blocked ${id}`);
     this.wake();
     return true;
   }
@@ -161,6 +170,10 @@ export class Factory {
     const started = Date.now();
     this.statusTimer = setInterval(() => this.writeStatus('tick'), this.cfg.statusIntervalMs);
     this.statusTimer.unref?.();
+    if (this.floor) {
+      void this.floor.send({ ...this.floorEvent('pipeline'), stages: [...FLOOR_STAGES], now: `Starting: ${this.input.featureRequest}`.slice(0, 200) });
+      this.floor.startHeartbeat(() => this.floorEvent());
+    }
     try {
       this.log(`Factory run ${this.runId} started. repo=${this.input.repoPath} requireApproval=${this.requireApproval}`);
       this.log(`Request: ${this.input.featureRequest}`);
@@ -336,7 +349,7 @@ export class Factory {
     const launch = (id: string, fn: () => Promise<void>) => {
       const p = fn()
         .catch((e) => this.failIssue(id, e))
-        .finally(() => { running.delete(id); this.stations.delete(id); this.writeStatus(`${id} finished a step`); });
+        .finally(() => { running.delete(id); this.stations.delete(id); this.writeStatus(`${id} finished a step`); this.floor?.push(this.floorEvent('stage_change')); });
       running.set(id, p);
     };
 
@@ -733,6 +746,16 @@ ${violations.length ? `**Guard (reverted edits):**\n${violations.map((v) => `- $
     }
     this.report.finishedAt = new Date().toISOString();
     this.report.durationMs = Date.now() - started;
+    if (this.floor) {
+      // done only for a real finish: a failed run reports blocked (no false finish time on the screen).
+      if (this.report.status === 'COMPLETED') {
+        const n = this.report.issues.filter((i) => !i.isParent).length;
+        const t = this.lastTests;
+        await this.floor.final(this.floorEvent('done', `${n}/${n} issues shipped${t ? `, ${t.passed}/${t.total} tests passing` : ''}`));
+      } else {
+        await this.floor.final(this.floorEvent('heartbeat'));
+      }
+    }
     writeFileSync(join(this.runDir, 'report.json'), JSON.stringify(this.report, null, 2));
     writeFileSync(join(this.runDir, 'report.md'), renderFactoryMarkdown(this.report));
     writeFileSync(join(this.runDir, 'diff.patch'), this.report.diff);
@@ -751,10 +774,14 @@ ${violations.length ? `**Guard (reverted edits):**\n${violations.map((v) => `- $
       this.report.aiCalls.push({ label, role, issue, durationMs: 0, isError: true });
       throw e;
     }
-    const rec: AICallRecord = { label, role, issue, model: this.cfg.roleModels[role] ?? this.cfg.opencodeModel, durationMs: r.durationMs, costUsd: r.costUsd, tokens: r.tokens, isError: r.isError };
+    const model = this.cfg.roleModels[role] ?? this.cfg.opencodeModel;
+    const rec: AICallRecord = { label, role, issue, model, durationMs: r.durationMs, costUsd: r.costUsd, tokens: r.tokens, isError: r.isError };
+    // Free models report no cost: estimate what the call would cost at paid rates, kept apart from the real cost.
+    if (!r.costUsd && r.tokens) rec.estCostUsd = estimateCostUsd(r.tokens, model, this.cfg.prices);
     this.report.aiCalls.push(rec);
     this.report.totals.aiCalls++;
     this.report.totals.costUsd += r.costUsd ?? 0;
+    this.report.totals.estCostUsd += r.costUsd || rec.estCostUsd || 0;
     this.report.totals.tokensIn += r.tokens?.input ?? 0;
     this.report.totals.tokensOut += r.tokens?.output ?? 0;
     writeFileSync(join(this.runDir, `ai-${label}.json`), JSON.stringify({ prompt, text: r.text, raw: r.raw }, null, 2));
@@ -802,12 +829,14 @@ ${violations.length ? `**Guard (reverted edits):**\n${violations.map((v) => `- $
     this.report.phaseHistory.push({ phase: p, at: new Date().toISOString() });
     this.log(`PHASE → ${p}`);
     this.opts.onPhase?.(p);
+    if (p !== 'COMPLETED' && p !== 'FAILED') this.floor?.push(this.floorEvent('stage_change'));
   }
 
   private station(id: string, s: string): void {
     if (this.stations.get(id) === s) return;
     this.stations.set(id, s);
     this.writeStatus(`${id} → ${s}`);
+    this.floor?.push(this.floorEvent('stage_change'));
   }
 
   private renderStatusNow(): string {
@@ -826,9 +855,35 @@ ${violations.length ? `**Guard (reverted edits):**\n${violations.map((v) => `- $
     return renderStatus({
       team: this.cfg.team, at: new Date(), taskIndex: Math.min(done + 1, issues.length), taskTotal: issues.length,
       taskTitle: (active[0] ?? issues.find((i) => !TERMINAL.has(i.status)) ?? issues[issues.length - 1])?.title ?? '',
-      station, tests: this.lastTests, commits: this.report.totals.commits, costUsd: this.report.totals.costUsd,
+      station, tests: this.lastTests, commits: this.report.totals.commits, costUsd: this.report.totals.costUsd, estCostUsd: this.report.totals.estCostUsd,
       tokens: { input: this.report.totals.tokensIn, output: this.report.totals.tokensOut }, stuckOn: stuck,
     });
+  }
+
+  private human(message: string): void {
+    this.humanInterventions++;
+    this.log(message);
+    this.floor?.push(this.floorEvent('human_intervention', message));
+  }
+
+  private floorState(): FloorState {
+    const issues = this.board && this.scope.size ? this.board.all().filter((i) => this.scope.has(i.id) && i.id !== this.parentId) : [];
+    const byId = new Map(issues.map((i) => [i.id, i]));
+    return {
+      phase: this.phase, request: this.input.featureRequest, leadStation: this.stations.get('lead'),
+      active: [...this.stations].filter(([k]) => k !== 'lead').map(([id, station]) => ({ id, station, title: byId.get(id)?.title ?? '' })),
+      issues: issues.map((i) => ({ id: i.id, status: i.status })),
+      tests: this.lastTests, humanInterventions: this.humanInterventions, aiCalls: this.report.aiCalls,
+      links: this.cfg.floorLinks, failureReason: this.report.failureReason,
+    };
+  }
+
+  private floorEvent(type: FloorEventType = 'heartbeat', message?: string) {
+    const ev = floorEvent(this.floorState(), type, message);
+    // At the end the stations are cleared: report the last stage the run actually reached.
+    if (this.phase === 'COMPLETED' || this.phase === 'FAILED') ev.stage = this.floorStage;
+    else this.floorStage = ev.stage as string;
+    return ev;
   }
 
   private writeStatus(reason: string): void {

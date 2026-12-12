@@ -107,7 +107,7 @@ export function RunDetailView({ runId }: { runId: string | null }) {
     return () => { stop = true; clearInterval(t); };
   }, [runId]);
 
-  if (!runId) return <Card><CardContent><Text tone="muted">Start the factory, or select a run to watch it work.</Text></CardContent></Card>;
+  if (!runId) return null;
   if (!run) return <Card><CardContent><Text tone="muted">Loading…</Text></CardContent></Card>;
 
   const live = !run.finished;
@@ -118,6 +118,10 @@ export function RunDetailView({ runId }: { runId: string | null }) {
   const tests = statusField(run.status, 'tests');
   const t = run.totals;
   const tokens = t ? t.tokensIn + t.tokensOut : 0;
+  const tokenLine = tokens ? `${Math.round(t!.tokensIn / 1000)}k in / ${Math.round(t!.tokensOut / 1000)}k out tokens` : 'No tokens yet';
+  // Free models report $0: show what the run would cost at paid rates, marked as an estimate.
+  const estimated = !t?.costUsd && (t?.estCostUsd ?? 0) > 0;
+  const costValue = estimated ? `~$${t!.estCostUsd.toFixed(2)}` : `$${(t?.costUsd ?? 0).toFixed(2)}`;
 
   const act = async (fn: () => Promise<unknown>) => {
     setBusy(true); setError(null);
@@ -129,17 +133,11 @@ export function RunDetailView({ runId }: { runId: string | null }) {
     <Stack>
       <Card>
         <CardHeader>
-          <CardTitle>Run {run.runId}</CardTitle>
-          <CardDescription>{run.featureRequest}</CardDescription>
+          <CardTitle>Progress</CardTitle>
+          <CardDescription>{run.finished ? 'Every station is behind it.' : `At ${station || 'the first station'}.`}</CardDescription>
         </CardHeader>
         <CardContent>
           <Stack>
-            <Stack direction="row" gap={2} wrap>
-              <Badge variant={phaseVariant(run.phase)} dot={live}>{PHASE_LABEL[run.phase]}</Badge>
-              <Badge variant="outline">{run.requireApproval ? 'Human gates' : 'Autonomous'}</Badge>
-              {run.integrationBranch && <Badge variant="outline">{run.integrationBranch}</Badge>}
-            </Stack>
-            <Text tone="muted">{run.repoPath}</Text>
             <Stepper compact>
               {STATIONS.map((s, i) => (
                 <Step key={s} label={s}
@@ -170,8 +168,8 @@ export function RunDetailView({ runId }: { runId: string | null }) {
           description={statusField(run.status, 'task').split(' · ').slice(1).join(' · ') || '—'} />
         <StatCard icon={<TestTubeIcon weight="duotone" />} value={tests.replace(' passing', '') || '—'} label="Tests passing" description={station || '—'} />
         <StatCard icon={<GitCommitIcon weight="duotone" />} value={String(t?.commits ?? 0)} label="Commits" description={`${t?.aiCalls ?? 0} agent calls`} />
-        <StatCard icon={<CoinsIcon weight="duotone" />} value={`$${(t?.costUsd ?? 0).toFixed(2)}`} label="Cost"
-          description={tokens ? `${Math.round((t!.tokensIn) / 1000)}k in / ${Math.round(t!.tokensOut / 1000)}k out tokens` : 'No tokens yet'} />
+        <StatCard icon={<CoinsIcon weight="duotone" />} value={costValue} label={estimated ? 'Est. cost' : 'Cost'}
+          description={estimated ? `Estimated at paid rates · ${tokenLine}` : tokenLine} />
       </StatCardRow>
 
       <Tabs defaultValue="board">
@@ -226,10 +224,6 @@ export function RunDetailView({ runId }: { runId: string | null }) {
           )}
         </TabsContent>
       </Tabs>
-
-      {live && run.phase !== 'AWAITING_APPROVAL' && (
-        <div><Button variant="secondary" loading={busy} onClick={() => act(() => cancelRun(run.runId))}>Stop after the current step</Button></div>
-      )}
 
       <Dialog open={planOpen} onOpenChange={setPlanOpen}>
         <DialogContent size="lg" closeDisabled={busy}>

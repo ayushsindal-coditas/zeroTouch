@@ -60,7 +60,8 @@ export interface AIResult {
   isError: boolean;
   durationMs: number;
   costUsd?: number;
-  tokens?: { input: number; output: number };
+  /** input includes cacheRead (cache hits), which paid models bill at a much lower rate. */
+  tokens?: { input: number; output: number; cacheRead?: number };
   numTurns?: number;
   permissionDenials: unknown[];
   raw: unknown;
@@ -156,12 +157,17 @@ export interface AICallRecord {
   model?: string;
   durationMs: number;
   costUsd?: number;
-  tokens?: { input: number; output: number };
+  /** Estimated cost at paid rates, set when the provider reported no cost (free models). */
+  estCostUsd?: number;
+  tokens?: { input: number; output: number; cacheRead?: number };
   isError: boolean;
 }
 
 export interface FactoryTotals {
+  /** What the provider actually reported as billed. */
   costUsd: number;
+  /** Real cost where reported, plus an estimate at paid rates for calls that reported none. */
+  estCostUsd: number;
   tokensIn: number;
   tokensOut: number;
   commits: number;

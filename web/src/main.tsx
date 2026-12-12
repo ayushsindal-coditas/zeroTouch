@@ -7,7 +7,7 @@ import { App } from './App';
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    <SunsetProvider theme="system" canvas>
+    <SunsetProvider theme="light" canvas>
       <App />
     </SunsetProvider>
   </StrictMode>,

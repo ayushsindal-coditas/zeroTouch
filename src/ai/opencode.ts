@@ -126,8 +126,13 @@ export class OpenCodeProvider implements AIProvider {
     const cost = steps.reduce((s, e) => s + (Number(e.part?.cost) || 0), 0);
     const tokens = steps.reduce((s, e) => {
       const t = e.part?.tokens ?? {};
-      return { input: s.input + (Number(t.input) || 0) + (Number(t.cache?.read) || 0), output: s.output + (Number(t.output) || 0) + (Number(t.reasoning) || 0) };
-    }, { input: 0, output: 0 });
+      const cacheRead = Number(t.cache?.read) || 0;
+      return {
+        input: s.input + (Number(t.input) || 0) + cacheRead,
+        output: s.output + (Number(t.output) || 0) + (Number(t.reasoning) || 0),
+        cacheRead: s.cacheRead + cacheRead,
+      };
+    }, { input: 0, output: 0, cacheRead: 0 });
     const denials = events.filter((e) => e.type === 'tool_use' && e.part?.state?.status === 'error' && /denied|rejected|permission/i.test(String(e.part.state.error ?? '')));
 
     return {
