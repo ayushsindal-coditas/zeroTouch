@@ -21,6 +21,8 @@ interface RunRecord {
   repoUrl?: string;
   /** Set while the repo is being cloned (before the factory starts). */
   preparing?: string;
+  /** Stop was requested while the repo was still cloning: the factory never starts. */
+  stopRequested?: boolean;
   /** Why the run failed before the factory started (e.g. the clone failed). */
   error?: string;
   factory?: Factory; // live runs
@@ -33,7 +35,7 @@ export function opencodeAgents(cfg: FactoryConfig): ProviderFor {
   return (role: AgentRole) => {
     const model = cfg.roleModels[role] ?? cfg.opencodeModel;
     const key = model ?? '';
-    if (!cache.has(key)) cache.set(key, new OpenCodeProvider({ bin: cfg.opencodeBin, model }));
+    if (!cache.has(key)) cache.set(key, new OpenCodeProvider({ bin: cfg.opencodeBin, model, fallbacks: cfg.fallbackModels }));
     return cache.get(key)!;
   };
 }
@@ -124,7 +126,12 @@ export function createApp(cfg: FactoryConfig, agents: ProviderFor | AIProvider) 
       rec.repoUrl = `https://github.com/${r.owner}/${r.repo}`;
       rec.preparing = `Cloning ${rec.repoUrl}…`;
       cloneOrUpdate(r, abs, { token: cfg.githubToken, log: (m) => { rec.preparing = m; console.log(`[${runId}] ${m}`); } })
-        .then((c) => { console.log(`[${runId}] ${rec.repoUrl}: ${c.action} at ${c.path}`); rec.preparing = undefined; return start(); })
+        .then((c) => {
+          console.log(`[${runId}] ${rec.repoUrl}: ${c.action} at ${c.path}`);
+          rec.preparing = undefined;
+          if (rec.stopRequested) { rec.phase = 'FAILED'; rec.error = 'Run cancelled by a human before it started'; return; }
+          return start();
+        })
         .catch((e) => { rec.preparing = undefined; rec.phase = 'FAILED'; rec.error = (e as Error).message; console.error(`[${runId}] clone failed`, e); });
     } else {
       void start();
@@ -212,7 +219,11 @@ export function createApp(cfg: FactoryConfig, agents: ProviderFor | AIProvider) 
     res.json({ ok: true });
   };
   app.post('/runs/:id/approve-plan', control((f) => f.approvePlan(), 'approve the plan'));
-  app.post('/runs/:id/cancel', control((f) => { f.cancel(); return true; }, 'cancel'));
+  app.post('/runs/:id/cancel', (req, res, next) => {
+    const rec = runs.get(String(req.params.id));
+    if (rec?.preparing && !rec.factory) { rec.stopRequested = true; rec.preparing = 'Stopping after the clone finishes…'; res.json({ ok: true }); return; }
+    next();
+  }, control((f) => { f.cancel(); return true; }, 'cancel'));
   app.post('/runs/:id/issues/:issueId/ship', control((f, req) => f.ship(String(req.params.issueId)), 'ship this issue'));
   app.post('/runs/:id/issues/:issueId/answer', control((f, req) => typeof req.body?.text === 'string' && f.answer(String(req.params.issueId), req.body.text), 'answer this issue'));
 

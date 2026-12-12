@@ -13,6 +13,8 @@ export interface FactoryConfig {
   githubToken?: string;
   opencodeBin: string;
   opencodeModel?: string;
+  /** Models tried in order when a role's model is out of quota (OPENCODE_FALLBACK_MODELS, comma-separated). */
+  fallbackModels?: string[];
   aiTimeoutMs: number;
   commandTimeoutMs: number;
   maxRepairCycles: number;
@@ -92,6 +94,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): FactoryConfig 
     githubToken: env.GITHUB_TOKEN?.trim() || env.GH_TOKEN?.trim() || undefined,
     opencodeBin: env.OPENCODE_BIN || 'opencode',
     opencodeModel: env.OPENCODE_MODEL || undefined,
+    fallbackModels: (env.OPENCODE_FALLBACK_MODELS || '').split(',').map((s) => s.trim()).filter(Boolean),
     aiTimeoutMs: num(env.AI_TIMEOUT_MS, 15 * 60_000),
     commandTimeoutMs: num(env.COMMAND_TIMEOUT_MS, 10 * 60_000),
     maxRepairCycles: Math.min(3, num(env.MAX_REPAIR_CYCLES, 3)), // hard cap of 3 per spec

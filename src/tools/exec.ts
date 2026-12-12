@@ -8,6 +8,10 @@ export interface ExecOptions {
   /** When true, `command` is a full command line run through the platform shell. */
   shell?: boolean;
   maxOutputBytes?: number;
+  /** Aborting kills the whole process tree; the result then has `cancelled: true`. */
+  signal?: AbortSignal;
+  /** Called with each chunk of output as it arrives (to react before the process exits). */
+  onOutput?: (chunk: string, stream: 'stdout' | 'stderr') => void;
 }
 
 export interface ExecResult {
@@ -16,6 +20,8 @@ export interface ExecResult {
   stderr: string;
   durationMs: number;
   timedOut: boolean;
+  /** Killed because `signal` was aborted. */
+  cancelled?: boolean;
   spawnError?: string;
 }
 
@@ -54,6 +60,7 @@ function killTree(pid: number | undefined): void {
 export function runProcess(command: string, args: string[], opts: ExecOptions): Promise<ExecResult> {
   const started = Date.now();
   const cap = opts.maxOutputBytes ?? 8 * 1024 * 1024;
+  if (opts.signal?.aborted) return Promise.resolve({ exitCode: null, stdout: '', stderr: '', durationMs: 0, timedOut: false, cancelled: true });
   return new Promise((resolve) => {
     let stdout = '';
     let stderr = '';
@@ -67,18 +74,22 @@ export function runProcess(command: string, args: string[], opts: ExecOptions): 
       detached: process.platform !== 'win32',
       stdio: ['pipe', 'pipe', 'pipe'],
     });
+    let cancelled = false;
+    const onAbort = () => { cancelled = true; killTree(child.pid); };
     const finish = (r: Partial<ExecResult>) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      resolve({ exitCode: null, stdout, stderr, durationMs: Date.now() - started, timedOut, ...r });
+      opts.signal?.removeEventListener('abort', onAbort);
+      resolve({ exitCode: null, stdout, stderr, durationMs: Date.now() - started, timedOut, ...(cancelled ? { cancelled } : {}), ...r });
     };
+    opts.signal?.addEventListener('abort', onAbort, { once: true });
     const timer = setTimeout(() => {
       timedOut = true;
       killTree(child.pid);
     }, opts.timeoutMs);
-    child.stdout.on('data', (d) => { if (stdout.length < cap) stdout += d.toString('utf8'); });
-    child.stderr.on('data', (d) => { if (stderr.length < cap) stderr += d.toString('utf8'); });
+    child.stdout.on('data', (d) => { const s = d.toString('utf8'); if (stdout.length < cap) stdout += s; opts.onOutput?.(s, 'stdout'); });
+    child.stderr.on('data', (d) => { const s = d.toString('utf8'); if (stderr.length < cap) stderr += s; opts.onOutput?.(s, 'stderr'); });
     child.on('error', (e) => finish({ spawnError: e.message }));
     child.on('close', (code) => finish({ exitCode: code }));
     child.stdin.on('error', () => { /* process may exit before reading stdin */ });

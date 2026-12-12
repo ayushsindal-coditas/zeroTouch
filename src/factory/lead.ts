@@ -76,6 +76,8 @@ export class Factory {
   private shipQueue = new Set<string>();
   private planApproved = false;
   private cancelled = false;
+  /** Aborted on cancel: kills every running agent and command at once. */
+  private abort = new AbortController();
   private waiters: (() => void)[] = [];
   private mergeChain: Promise<unknown> = Promise.resolve();
   private statusTimer?: NodeJS.Timeout;
@@ -142,9 +144,18 @@ export class Factory {
     return true;
   }
 
+  /** Stop now: running agents and commands are killed, and the run ends as cancelled. */
   cancel(): void {
+    if (this.cancelled) return;
     this.cancelled = true;
+    this.log('Stop requested by a human: killing running agents and commands');
+    this.writeStatus('stopping');
+    this.abort.abort();
     this.wake();
+  }
+
+  private throwIfCancelled(): void {
+    if (this.cancelled) throw new Error('Run cancelled by a human');
   }
 
   boardView(): IssueView[] {
@@ -237,7 +248,8 @@ export class Factory {
     }
     await this.install(this.integWt);
     this.log(`Baseline checks started: ${this.analysis.commands.filter((c) => c.kind !== 'install').map((c) => c.command).join(' ; ') || 'none'}`);
-    this.report.baseline = await runChecks(this.analysis.commands, this.integWt, this.cfg.commandTimeoutMs);
+    this.report.baseline = await runChecks(this.analysis.commands, this.integWt, this.cfg.commandTimeoutMs, this.abort.signal);
+    this.throwIfCancelled();
     for (const b of this.report.baseline) this.log(`baseline ${b.spec.kind} \`${b.spec.command}\` → ${b.passed ? 'PASS' : `FAIL (${b.exitCode})`}`);
     this.lastTests = countTests(this.report.baseline);
   }
@@ -250,7 +262,8 @@ export class Factory {
     }
     for (const spec of this.analysis!.commands.filter((c) => c.kind === 'install')) {
       this.log(`install \`${spec.command}\` started in ${wt} (can take minutes on a big repo)`);
-      const r = await runCommand(spec, wt, this.cfg.commandTimeoutMs);
+      const r = await runCommand(spec, wt, this.cfg.commandTimeoutMs, this.abort.signal);
+      this.throwIfCancelled();
       this.log(`install \`${spec.command}\` in ${wt} → exit ${r.exitCode}`);
       if (!r.passed) throw new Error(`Dependency install failed: ${(r.stderr || r.stdout).slice(-1500)}`);
     }
@@ -267,7 +280,8 @@ export class Factory {
     const out: CommandResult[] = [];
     for (const spec of cmds.filter((c) => c.kind === 'install')) {
       this.log(`install \`${spec.command}\` started in ${wt}`);
-      const r = await runCommand(spec, wt, this.cfg.commandTimeoutMs);
+      const r = await runCommand(spec, wt, this.cfg.commandTimeoutMs, this.abort.signal);
+      this.throwIfCancelled();
       this.log(`install \`${spec.command}\` in ${wt} → exit ${r.exitCode}`);
       if (!r.passed) out.push(r);
     }
@@ -354,7 +368,10 @@ export class Factory {
     };
 
     for (;;) {
-      if (this.cancelled) throw new Error('Run cancelled by a human');
+      if (this.cancelled) {
+        await Promise.allSettled(running.values());
+        this.throwIfCancelled();
+      }
       for (const id of [...this.shipQueue]) {
         if (running.has(id)) continue;
         this.shipQueue.delete(id);
@@ -486,7 +503,8 @@ export class Factory {
     }
     const sha = await G.commitAll(st.wt, `${issue.id}: acceptance tests (tester)`);
     if (sha) { this.report.totals.commits++; st.testerCommit = sha; st.protectedTests = tests; }
-    const red = await runChecks(a.commands.filter((c) => c.kind === 'test'), st.wt, this.cfg.commandTimeoutMs);
+    const red = await runChecks(a.commands.filter((c) => c.kind === 'test'), st.wt, this.cfg.commandTimeoutMs, this.abort.signal);
+    this.throwIfCancelled();
     const counts = countTests(red);
     if (counts) this.lastTests = counts;
     board.comment(issue.id, `## Acceptance tests\nWritten from the ticket before any code exists. The builder cannot change these files.\n\n**Files:**\n${tests.map((t) => `- ${t}`).join('\n')}\n**Before build:** ${counts ? `${counts.passed} of ${counts.total} passing` : red.every((x) => x.passed) ? 'passing' : 'failing'} (expected to fail until the feature exists)\n\n${tail(r.text, 2000)}${notes.length ? `\n\n**Guard:**\n${notes.map((n) => `- ${n}`).join('\n')}` : ''}`, 'tester');
@@ -524,7 +542,8 @@ export class Factory {
       this.log(`${issue.id} running checks (attempt ${attempt})`);
       // Re-discover: the builder may have added the repo's first test setup (e.g. a package.json "test" script).
       const cmds = await this.discoverIn(st.wt);
-      const results = [...(await this.installNew(cmds, st.wt)), ...(await runChecks(cmds, st.wt, this.cfg.commandTimeoutMs))];
+      const results = [...(await this.installNew(cmds, st.wt)), ...(await runChecks(cmds, st.wt, this.cfg.commandTimeoutMs, this.abort.signal))];
+      this.throwIfCancelled();
       st.lastChecks = results;
       const counts = countTests(results);
       if (counts) this.lastTests = counts;
@@ -645,7 +664,8 @@ ${violations.length ? `**Guard (reverted edits):**\n${violations.map((v) => `- $
     this.station(id, 'watch');
     this.log(`${id} merged; re-running every check on ${this.report.integrationBranch}`);
     const cmds = await this.discoverIn(this.integWt);
-    const results = [...(await this.installNew(cmds, this.integWt)), ...(await runChecks(cmds, this.integWt, this.cfg.commandTimeoutMs))];
+    const results = [...(await this.installNew(cmds, this.integWt)), ...(await runChecks(cmds, this.integWt, this.cfg.commandTimeoutMs, this.abort.signal))];
+    this.throwIfCancelled();
     const ev = evaluateRound(0, results, this.report.baseline);
     const counts = countTests(results);
     if (counts) this.lastTests = counts;
@@ -765,16 +785,20 @@ ${violations.length ? `**Guard (reverted edits):**\n${violations.map((v) => `- $
   // ---------------------------------------------------------------- plumbing
 
   private async call(role: AgentRole, label: string, prompt: string, permissions: ToolPermissions, cwd: string, issue?: string): Promise<AIResult> {
+    this.throwIfCancelled();
     const ai = this.providerFor(role);
     this.log(`AI ${label} (${role}) started`);
     let r: AIResult;
     try {
-      r = await ai.run({ label, prompt, cwd, permissions, timeoutMs: this.cfg.aiTimeoutMs });
+      r = await ai.run({ label, prompt, cwd, permissions, timeoutMs: this.cfg.aiTimeoutMs, signal: this.abort.signal });
     } catch (e) {
       this.report.aiCalls.push({ label, role, issue, durationMs: 0, isError: true });
+      this.throwIfCancelled();
       throw e;
     }
-    const model = this.cfg.roleModels[role] ?? this.cfg.opencodeModel;
+    this.throwIfCancelled();
+    const model = r.model ?? this.cfg.roleModels[role] ?? this.cfg.opencodeModel;
+    if (r.note) this.log(`AI ${label}: ${r.note}`);
     const rec: AICallRecord = { label, role, issue, model, durationMs: r.durationMs, costUsd: r.costUsd, tokens: r.tokens, isError: r.isError };
     // Free models report no cost: estimate what the call would cost at paid rates, kept apart from the real cost.
     if (!r.costUsd && r.tokens) rec.estCostUsd = estimateCostUsd(r.tokens, model, this.cfg.prices);

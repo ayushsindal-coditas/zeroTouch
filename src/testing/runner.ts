@@ -2,10 +2,10 @@ import { runProcess, sanitizeEnv } from '../tools/exec.js';
 import { parseTestCounts } from '../factory/status.js';
 import type { CommandResult, CommandSpec, TestRound } from '../types/index.js';
 
-export async function runCommand(spec: CommandSpec, cwd: string, timeoutMs: number): Promise<CommandResult> {
+export async function runCommand(spec: CommandSpec, cwd: string, timeoutMs: number, signal?: AbortSignal): Promise<CommandResult> {
   // Secrets are stripped from the environment; CI=1 keeps tools non-interactive.
   const env = { ...sanitizeEnv(), CI: '1', FORCE_COLOR: '0', NO_COLOR: '1' };
-  const r = await runProcess(spec.command, [], { cwd, timeoutMs, shell: true, env });
+  const r = await runProcess(spec.command, [], { cwd, timeoutMs, shell: true, env, signal });
   const exitCode = r.spawnError ? null : r.exitCode;
   return {
     spec,
@@ -14,16 +14,19 @@ export async function runCommand(spec: CommandSpec, cwd: string, timeoutMs: numb
     stderr: r.spawnError ? `${r.stderr}\n[spawn error] ${r.spawnError}` : r.stderr,
     durationMs: r.durationMs,
     timedOut: r.timedOut,
-    passed: exitCode === 0 && !r.timedOut,
+    passed: exitCode === 0 && !r.timedOut && !r.cancelled,
   };
 }
 
 /** Run build → lint → test in order. All are executed even if an earlier one fails, so the fixer sees everything. */
-export async function runChecks(specs: CommandSpec[], cwd: string, timeoutMs: number): Promise<CommandResult[]> {
+export async function runChecks(specs: CommandSpec[], cwd: string, timeoutMs: number, signal?: AbortSignal): Promise<CommandResult[]> {
   const order = { build: 0, lint: 1, test: 2, install: -1 } as const;
   const checks = specs.filter((s) => s.kind !== 'install').sort((a, b) => order[a.kind] - order[b.kind]);
   const results: CommandResult[] = [];
-  for (const s of checks) results.push(await runCommand(s, cwd, timeoutMs));
+  for (const s of checks) {
+    if (signal?.aborted) break;
+    results.push(await runCommand(s, cwd, timeoutMs, signal));
+  }
   return results;
 }
 

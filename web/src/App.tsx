@@ -7,7 +7,7 @@ import {
   Badge, Breadcrumb, BreadcrumbItem, BreadcrumbLink, BreadcrumbList, BreadcrumbPage, BreadcrumbSeparator, Button,
   Page, PageHeader, Section, Sidebar, SidebarBrand, SidebarContent, SidebarGroup, SidebarGroupContent, SidebarGroupLabel,
   SidebarHeader, SidebarInset, SidebarMenu, SidebarMenuBadge, SidebarMenuButton, SidebarMenuItem, SidebarNav, SidebarProvider,
-  StatCard, StatCardRow, TopBar, useCanvasScrollReset,
+  StatCard, StatCardRow, toast, TopBar, useCanvasScrollReset,
 } from '@coditas-ai/sunset-ui';
 import { cancelRun, getHealth, listRuns, PHASE_LABEL, phaseVariant, type FactoryPhase, type Health, type RunSummary } from './api';
 import { NewRunDialog } from './NewRunForm';
@@ -33,7 +33,8 @@ export function App() {
   const [loaded, setLoaded] = useState(false);
   const [selected, setSelected] = useState<string | null>(null);
   const [newOpen, setNewOpen] = useState(false);
-  const [stopping, setStopping] = useState(false);
+  /** Runs a stop was sent for: their button stays busy until the run finishes. */
+  const [stopping, setStopping] = useState<ReadonlySet<string>>(new Set());
 
   const refresh = useCallback(() => {
     listRuns()
@@ -66,8 +67,15 @@ export function App() {
   );
 
   const stop = async (id: string) => {
-    setStopping(true);
-    try { await cancelRun(id); refresh(); } finally { setStopping(false); }
+    setStopping((s) => new Set(s).add(id));
+    try {
+      await cancelRun(id);
+      toast('Stopping the run', { description: 'Running agents and commands are being stopped.' });
+      refresh();
+    } catch (e) {
+      setStopping((s) => { const n = new Set(s); n.delete(id); return n; });
+      toast.error("Couldn't stop the run", { description: (e as Error).message });
+    }
   };
 
   return (
@@ -158,7 +166,7 @@ export function App() {
                 </>
               )}
               actions={run && !run.finished && run.phase !== 'AWAITING_APPROVAL'
-                ? <Button variant="secondary" loading={stopping} onClick={() => stop(run.runId)}>Stop after the current step</Button>
+                ? <Button variant="secondary" loading={stopping.has(run.runId)} onClick={() => stop(run.runId)}>{stopping.has(run.runId) ? 'Stopping…' : 'Stop the run'}</Button>
                 : undefined}
             />
             <Page>

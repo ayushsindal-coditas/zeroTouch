@@ -53,6 +53,8 @@ export interface AIRequest {
   cwd: string;
   permissions: ToolPermissions;
   timeoutMs: number;
+  /** Aborting kills the agent process. */
+  signal?: AbortSignal;
 }
 
 export interface AIResult {
@@ -65,6 +67,10 @@ export interface AIResult {
   numTurns?: number;
   permissionDenials: unknown[];
   raw: unknown;
+  /** The model that answered, when it isn't the configured one (a fallback). */
+  model?: string;
+  /** Something worth logging about the call (e.g. a fallback model was used). */
+  note?: string;
 }
 
 export interface AIProvider {
